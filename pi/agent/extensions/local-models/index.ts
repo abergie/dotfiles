@@ -42,11 +42,35 @@ interface ProbeOutcome {
   models: ProviderModelConfig[];
 }
 
+function isOpenShellSandbox(): boolean {
+  return process.env.OPENSHELL_SANDBOX === "1";
+}
+
+function rewriteLoopbackForSandbox(url: string): string {
+  if (!url || !isOpenShellSandbox()) return url;
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "::1" ||
+      parsed.hostname === "[::1]" ||
+      parsed.hostname === "0.0.0.0"
+    ) {
+      parsed.hostname = "host.openshell.internal";
+      return parsed.toString().replace(/\/+$/, "");
+    }
+  } catch {
+    // Keep non-URL strings untouched
+  }
+  return url;
+}
+
 function normalizeBaseUrl(raw: string): string {
   let url = raw.trim();
   if (!url) return "";
   if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
-  return url.replace(/\/+$/, "").replace(/\/v1$/i, "");
+  return rewriteLoopbackForSandbox(url.replace(/\/+$/, "").replace(/\/v1$/i, ""));
 }
 
 function readOmlxSettings(): {
@@ -66,7 +90,7 @@ function readOmlxSettings(): {
     const host = rawHost === "0.0.0.0" || rawHost === "::" ? "127.0.0.1" : rawHost;
     const port = parsed.server?.port ?? 8000;
     return {
-      baseUrl: `http://${host}:${port}`,
+      baseUrl: rewriteLoopbackForSandbox(`http://${host}:${port}`),
       apiKey: parsed.auth?.api_key?.trim() || undefined,
       contextWindow: parsed.sampling?.max_context_window,
       maxTokens: parsed.sampling?.max_tokens,
@@ -76,21 +100,30 @@ function readOmlxSettings(): {
   }
 }
 
-function buildLocalBackends(): LocalBackendConfig[] {
-  const omlx = readOmlxSettings();
-  const omlxBaseUrl = normalizeBaseUrl(process.env.OMLX_BASE_URL ?? "") || omlx.baseUrl || "http://127.0.0.1:8000";
-  const omlxApiKey = process.env.OMLX_API_KEY?.trim() || omlx.apiKey || "omlx";
+function parsePositiveInt(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const n = Number(raw.trim());
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
 
-  const ollamaBaseUrl = normalizeBaseUrl(process.env.OLLAMA_BASE_URL ?? "") || "http://127.0.0.1:11434";
+function buildLocalBackends(): LocalBackendConfig[] {
+  const defaultHost = isOpenShellSandbox() ? "host.openshell.internal" : "127.0.0.1";
+  const omlx = readOmlxSettings();
+  const omlxBaseUrl = normalizeBaseUrl(process.env.OMLX_BASE_URL ?? "") || omlx.baseUrl || `http://${defaultHost}:8000`;
+  const omlxApiKey = process.env.OMLX_API_KEY?.trim() || omlx.apiKey || "omlx";
+  const omlxContextWindow = parsePositiveInt(process.env.OMLX_CONTEXT_WINDOW) ?? omlx.contextWindow;
+  const omlxMaxTokens = parsePositiveInt(process.env.OMLX_MAX_TOKENS) ?? omlx.maxTokens;
+
+  const ollamaBaseUrl = normalizeBaseUrl(process.env.OLLAMA_BASE_URL ?? "") || `http://${defaultHost}:11434`;
   const ollamaApiKey = process.env.OLLAMA_API_KEY?.trim() || "ollama";
 
-  const mlxBaseUrl = normalizeBaseUrl(process.env.MLX_LM_BASE_URL ?? "") || "http://127.0.0.1:8080";
+  const mlxBaseUrl = normalizeBaseUrl(process.env.MLX_LM_BASE_URL ?? "") || `http://${defaultHost}:8080`;
   const mlxApiKey = process.env.MLX_LM_API_KEY?.trim() || "mlx-lm";
 
-  const lmStudioBaseUrl = normalizeBaseUrl(process.env.LMSTUDIO_BASE_URL ?? "") || "http://127.0.0.1:1234";
+  const lmStudioBaseUrl = normalizeBaseUrl(process.env.LMSTUDIO_BASE_URL ?? "") || `http://${defaultHost}:1234`;
   const lmStudioApiKey = process.env.LMSTUDIO_API_KEY?.trim() || "lmstudio";
 
-  const llamaBaseUrl = normalizeBaseUrl(process.env.LLAMA_SERVER_BASE_URL ?? "") || "http://127.0.0.1:8080";
+  const llamaBaseUrl = normalizeBaseUrl(process.env.LLAMA_SERVER_BASE_URL ?? "") || `http://${defaultHost}:8080`;
   const llamaApiKey = process.env.LLAMA_SERVER_API_KEY?.trim() || "llama-server";
 
   const isLlamaRecord = (record: OpenAIModelRecord) =>
@@ -103,8 +136,8 @@ function buildLocalBackends(): LocalBackendConfig[] {
       baseUrl: omlxBaseUrl,
       apiKey: omlxApiKey,
       authHeader: Boolean(process.env.OMLX_API_KEY?.trim() || omlx.apiKey),
-      defaultContextWindow: omlx.contextWindow && omlx.contextWindow > 0 ? Math.max(omlx.contextWindow, 128000) : 128000,
-      defaultMaxTokens: omlx.maxTokens && omlx.maxTokens > 0 ? omlx.maxTokens : 32768,
+      defaultContextWindow: omlxContextWindow && omlxContextWindow > 0 ? Math.max(omlxContextWindow, 128000) : 128000,
+      defaultMaxTokens: omlxMaxTokens && omlxMaxTokens > 0 ? omlxMaxTokens : 32768,
     },
     {
       id: "ollama",

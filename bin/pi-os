@@ -260,7 +260,59 @@ print(u)
 ' "$1"
 }
 
+normalize_local_model_url() {
+  python3 -c '
+import re, sys, urllib.parse
+u = sys.argv[1].strip()
+if not u:
+    raise SystemExit(0)
+if not re.match(r"^https?://", u, re.I):
+    u = "http://" + u
+p = urllib.parse.urlparse(u)
+host = p.hostname or ""
+if host in ("127.0.0.1", "localhost", "0.0.0.0", "::", "::1"):
+    netloc = "host.openshell.internal"
+    if p.port:
+        netloc = f"{netloc}:{p.port}"
+    p = p._replace(netloc=netloc)
+u = urllib.parse.urlunparse(p)
+u = re.sub(r"/(v1/?)?$", "", u.rstrip("/"))
+print(u)
+' "$1"
+}
+
+read_host_omlx_settings() {
+  python3 -c '
+import json, os
+p = os.path.expanduser("~/.omlx/settings.json")
+if not os.path.isfile(p):
+    raise SystemExit(0)
+try:
+    with open(p) as f:
+        d = json.load(f)
+except Exception:
+    raise SystemExit(0)
+srv = d.get("server") or {}
+auth = d.get("auth") or {}
+samp = d.get("sampling") or {}
+port = srv.get("port")
+if isinstance(port, int) and port > 0:
+    print(f"PORT={port}")
+key = (auth.get("api_key") or "").strip()
+if key:
+    print(f"API_KEY={key}")
+ctx = samp.get("max_context_window")
+if isinstance(ctx, int) and ctx > 0:
+    print(f"CONTEXT_WINDOW={ctx}")
+mt = samp.get("max_tokens")
+if isinstance(mt, int) and mt > 0:
+    print(f"MAX_TOKENS={mt}")
+' 2>/dev/null || true
+}
+
 EXPLICIT_ENV_GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+EXPLICIT_ENV_OMLX_API_KEY="${OMLX_API_KEY:-}"
+LOCAL_MODEL_URL_VARS=(OMLX_BASE_URL OLLAMA_BASE_URL MLX_LM_BASE_URL LMSTUDIO_BASE_URL LLAMA_SERVER_BASE_URL)
 
 if [ "$DRY_RUN" -eq 1 ]; then
   if [ -n "$GATEWAY_ENDPOINT" ] || [ "$GATEWAY" != "$LOCAL_GATEWAY_NAME" ]; then
@@ -269,6 +321,33 @@ if [ "$DRY_RUN" -eq 1 ]; then
   if [ -n "${LITELLM_BASE_URL:-}" ]; then
     NORM_URL="$(normalize_base_url "$LITELLM_BASE_URL")"
     [ -n "$NORM_URL" ] && EXTRA_ENV_ARGS+=(--env "LITELLM_BASE_URL=$NORM_URL")
+  fi
+  if [ "$IS_LOCAL_VM" -eq 1 ]; then
+    OMLX_CFG_PORT=""
+    OMLX_CFG_CTX=""
+    OMLX_CFG_MAX=""
+    while IFS= read -r line; do
+      case "$line" in
+        PORT=*) OMLX_CFG_PORT="${line#PORT=}" ;;
+        CONTEXT_WINDOW=*) OMLX_CFG_CTX="${line#CONTEXT_WINDOW=}" ;;
+        MAX_TOKENS=*) OMLX_CFG_MAX="${line#MAX_TOKENS=}" ;;
+      esac
+    done <<< "$(read_host_omlx_settings)"
+
+    for var_name in "${LOCAL_MODEL_URL_VARS[@]}"; do
+      raw_val="${!var_name:-}"
+      if [ -z "$raw_val" ] && [ "$var_name" = "OMLX_BASE_URL" ] && [ -n "$OMLX_CFG_PORT" ]; then
+        raw_val="http://127.0.0.1:$OMLX_CFG_PORT"
+      fi
+      if [ -n "$raw_val" ]; then
+        norm_local="$(normalize_local_model_url "$raw_val")"
+        [ -n "$norm_local" ] && EXTRA_ENV_ARGS+=(--env "$var_name=$norm_local")
+      fi
+    done
+    EFF_OMLX_CTX="${OMLX_CONTEXT_WINDOW:-$OMLX_CFG_CTX}"
+    EFF_OMLX_MAX="${OMLX_MAX_TOKENS:-$OMLX_CFG_MAX}"
+    [ -n "$EFF_OMLX_CTX" ] && EXTRA_ENV_ARGS+=(--env "OMLX_CONTEXT_WINDOW=$EFF_OMLX_CTX")
+    [ -n "$EFF_OMLX_MAX" ] && EXTRA_ENV_ARGS+=(--env "OMLX_MAX_TOKENS=$EFF_OMLX_MAX")
   fi
   DRY_NAME="$(git config --get user.name 2>/dev/null || true)"
   DRY_EMAIL="$(git config --get user.email 2>/dev/null || true)"
@@ -545,11 +624,14 @@ print("1" if any(p.get("name") == target for p in json.load(sys.stdin)) else "0"
     done
 
     MERGED_LINES="$(python3 -c '
-import re, sys
+import re, sys, urllib.parse
 prov_keys = set(k.strip() for k in sys.argv[1].splitlines() if k.strip())
 raw_lines = sys.argv[2].splitlines()
 caller_url = sys.argv[3].strip()
 fallback_url = sys.argv[4].strip()
+is_local_vm = sys.argv[5] == "1"
+local_url_vars = {"OMLX_BASE_URL", "OLLAMA_BASE_URL", "MLX_LM_BASE_URL", "LMSTUDIO_BASE_URL", "LLAMA_SERVER_BASE_URL"}
+secret_env_blocklist = {"GH_TOKEN", "GITHUB_TOKEN", "OMLX_API_KEY"}
 
 merged = {}
 if fallback_url and "LITELLM_BASE_URL" not in prov_keys:
@@ -559,7 +641,7 @@ for line in raw_lines:
     if "=" not in line:
         continue
     k, v = line.split("=", 1)
-    if k in prov_keys:
+    if k in prov_keys or k in secret_env_blocklist:
         continue
     merged[k] = v
 
@@ -576,9 +658,27 @@ if "LITELLM_BASE_URL" in merged:
     else:
         del merged["LITELLM_BASE_URL"]
 
+if is_local_vm:
+    for var_name in local_url_vars:
+        if var_name in merged:
+            u = merged[var_name].strip()
+            if u:
+                if not re.match(r"^https?://", u, re.I):
+                    u = "http://" + u
+                p = urllib.parse.urlparse(u)
+                if (p.hostname or "") in ("127.0.0.1", "localhost", "0.0.0.0", "::", "::1"):
+                    netloc = "host.openshell.internal"
+                    if p.port:
+                        netloc = f"{netloc}:{p.port}"
+                    p = p._replace(netloc=netloc)
+                u = re.sub(r"/(v1/?)?$", "", urllib.parse.urlunparse(p).rstrip("/"))
+                merged[var_name] = u
+            else:
+                del merged[var_name]
+
 for k, v in merged.items():
     print(f"{k}={v}")
-' "$PROVIDER_CONFIG_KEYS" "$RAW_CFG_STREAM" "${LITELLM_BASE_URL:-}" "$FALLBACK_BASE_URL")"
+' "$PROVIDER_CONFIG_KEYS" "$RAW_CFG_STREAM" "${LITELLM_BASE_URL:-}" "$FALLBACK_BASE_URL" "$IS_LOCAL_VM")"
 
     if [ -n "$MERGED_LINES" ]; then
       while IFS= read -r kv; do
@@ -588,6 +688,136 @@ for k, v in merged.items():
   elif [ -n "${LITELLM_BASE_URL:-}" ]; then
     NORM_URL="$(normalize_base_url "$LITELLM_BASE_URL")"
     [ -n "$NORM_URL" ] && EXTRA_ENV_ARGS+=(--env "LITELLM_BASE_URL=$NORM_URL")
+  fi
+
+  if [ "$IS_LOCAL_VM" -eq 1 ]; then
+    OMLX_CFG_PORT=""
+    OMLX_CFG_KEY=""
+    OMLX_CFG_CTX=""
+    OMLX_CFG_MAX=""
+    while IFS= read -r line; do
+      case "$line" in
+        PORT=*) OMLX_CFG_PORT="${line#PORT=}" ;;
+        API_KEY=*) OMLX_CFG_KEY="${line#API_KEY=}" ;;
+        CONTEXT_WINDOW=*) OMLX_CFG_CTX="${line#CONTEXT_WINDOW=}" ;;
+        MAX_TOKENS=*) OMLX_CFG_MAX="${line#MAX_TOKENS=}" ;;
+      esac
+    done <<< "$(read_host_omlx_settings)"
+
+    has_extra_env_key() {
+      local target="$1" item
+      for item in "${EXTRA_ENV_ARGS[@]+"${EXTRA_ENV_ARGS[@]}"}"; do
+        case "$item" in
+          "$target"=*) return 0 ;;
+        esac
+      done
+      return 1
+    }
+
+    has_provider_key() {
+      local target="$1"
+      printf '%s\n' "$PROVIDER_CONFIG_KEYS" | grep -Fxq "$target"
+    }
+
+    RESOLVED_OMLX_URL=""
+    for item in "${EXTRA_ENV_ARGS[@]+"${EXTRA_ENV_ARGS[@]}"}"; do
+      case "$item" in
+        OMLX_BASE_URL=*) RESOLVED_OMLX_URL="${item#OMLX_BASE_URL=}" ;;
+      esac
+    done
+
+    for var_name in "${LOCAL_MODEL_URL_VARS[@]}"; do
+      has_provider_key "$var_name" && continue
+      raw_val="${!var_name:-}"
+      if [ -z "$raw_val" ] && [ "$var_name" = "OMLX_BASE_URL" ] && [ -z "$RESOLVED_OMLX_URL" ] && [ -n "$OMLX_CFG_PORT" ]; then
+        raw_val="http://127.0.0.1:$OMLX_CFG_PORT"
+      fi
+      if [ -n "$raw_val" ]; then
+        norm_local="$(normalize_local_model_url "$raw_val")"
+        if [ -n "$norm_local" ] && ! has_extra_env_key "$var_name"; then
+          EXTRA_ENV_ARGS+=(--env "$var_name=$norm_local")
+          [ "$var_name" = "OMLX_BASE_URL" ] && RESOLVED_OMLX_URL="$norm_local"
+        fi
+      fi
+    done
+
+    if ! has_provider_key "OMLX_CONTEXT_WINDOW" && ! has_extra_env_key "OMLX_CONTEXT_WINDOW"; then
+      EFF_OMLX_CTX="${OMLX_CONTEXT_WINDOW:-$OMLX_CFG_CTX}"
+      [ -n "$EFF_OMLX_CTX" ] && EXTRA_ENV_ARGS+=(--env "OMLX_CONTEXT_WINDOW=$EFF_OMLX_CTX")
+    fi
+    if ! has_provider_key "OMLX_MAX_TOKENS" && ! has_extra_env_key "OMLX_MAX_TOKENS"; then
+      EFF_OMLX_MAX="${OMLX_MAX_TOKENS:-$OMLX_CFG_MAX}"
+      [ -n "$EFF_OMLX_MAX" ] && EXTRA_ENV_ARGS+=(--env "OMLX_MAX_TOKENS=$EFF_OMLX_MAX")
+    fi
+
+    # Resolve OMLX_API_KEY into a scoped OpenShell 'omlx' provider so the real
+    # local server key never enters the sandbox as a plain environment variable.
+    if ! has_provider_key "OMLX_API_KEY"; then
+      RESOLVED_OMLX_API_KEY=""
+      if [ -x "$OP_READ_HELPER" ]; then
+        for (( i=${#OP_ENVS[@]}-1; i>=0; i-- )); do
+          env_name="${OP_ENVS[i]}"
+          cand_omlx_key="$("$OP_READ_HELPER" --env "$env_name" OMLX_API_KEY 2>/dev/null || true)"
+          if [ -n "$cand_omlx_key" ]; then
+            RESOLVED_OMLX_API_KEY="$cand_omlx_key"
+            break
+          fi
+        done
+      fi
+      if [ -z "$RESOLVED_OMLX_API_KEY" ] && [ -n "$EXPLICIT_ENV_OMLX_API_KEY" ]; then
+        RESOLVED_OMLX_API_KEY="$EXPLICIT_ENV_OMLX_API_KEY"
+      fi
+      if [ -z "$RESOLVED_OMLX_API_KEY" ] && [ -n "$OMLX_CFG_KEY" ]; then
+        RESOLVED_OMLX_API_KEY="$OMLX_CFG_KEY"
+      fi
+
+      if [ -n "$RESOLVED_OMLX_API_KEY" ]; then
+        OMLX_PROFILE_TMPL="$DOTFILES_ROOT/pi/openshell/provider-omlx.yaml.tmpl"
+        if ! openshell profile describe "${GW_ARGS[@]}" omlx >/dev/null 2>&1 && [ -f "$OMLX_PROFILE_TMPL" ]; then
+          OMLX_PROF_TMP="$(mktemp "${TMPDIR:-/tmp}/provider-omlx-auto.XXXXXX.yaml")"
+          chmod 0600 "$OMLX_PROF_TMP"
+          python3 -c '
+import sys, urllib.parse
+tmpl_path, out_path, resolved_url = sys.argv[1:4]
+host = "host.openshell.internal"
+port = 8000
+if resolved_url.strip():
+    p = urllib.parse.urlparse(resolved_url.strip())
+    if p.hostname:
+        host = p.hostname
+    if p.port:
+        port = p.port
+with open(tmpl_path) as f:
+    rendered = (
+        f.read()
+        .replace("__PROFILE_ID__", "omlx")
+        .replace("__DISPLAY_NAME__", "oMLX (local)")
+        .replace("__OMLX_HOST__", host)
+        .replace("__OMLX_PORT__", str(port))
+    )
+with open(out_path, "w") as f:
+    f.write(rendered)
+' "$OMLX_PROFILE_TMPL" "$OMLX_PROF_TMP" "$RESOLVED_OMLX_URL"
+          openshell profile import "${GW_ARGS[@]}" -f "$OMLX_PROF_TMP" >/dev/null 2>&1 || true
+          rm -f "$OMLX_PROF_TMP"
+        fi
+
+        OMLX_PROVIDER_NAME="omlx-local"
+        OMLX_PROVIDER_EXISTS="$(printf '%s' "$ALL_PROVIDERS_JSON" | python3 -c '
+import json, sys
+target = sys.argv[1]
+print("1" if any(p.get("name") == target for p in json.load(sys.stdin)) else "0")
+' "$OMLX_PROVIDER_NAME")"
+        if [ "$OMLX_PROVIDER_EXISTS" = "1" ]; then
+          OMLX_API_KEY="$RESOLVED_OMLX_API_KEY" \
+            openshell provider update "${GW_ARGS[@]}" "$OMLX_PROVIDER_NAME" --credential OMLX_API_KEY >/dev/null
+        else
+          OMLX_API_KEY="$RESOLVED_OMLX_API_KEY" \
+            openshell provider create "${GW_ARGS[@]}" --name "$OMLX_PROVIDER_NAME" --type omlx --credential OMLX_API_KEY >/dev/null
+        fi
+        PROVIDERS+=("$OMLX_PROVIDER_NAME")
+      fi
+    fi
   fi
 fi
 

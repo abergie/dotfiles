@@ -209,6 +209,66 @@ if [ -f "$GH_PROFILE_SRC" ]; then
   fi
 fi
 
+OMLX_PROFILE_TMPL="$OPENSHELL_DIR/provider-omlx.yaml.tmpl"
+if [ "$IS_LOCAL_SETUP" -eq 1 ] && [ -f "$OMLX_PROFILE_TMPL" ]; then
+  OMLX_STAMP="$OPENSHELL_CONFIG_DIR/.profile-${GW_STAMP_KEY}-omlx.sha256"
+  OMLX_TMP="$(mktemp "${TMPDIR:-/tmp}/provider-omlx.XXXXXX.yaml")"
+  chmod 0600 "$OMLX_TMP"
+  python3 -c '
+import json, os, re, sys, urllib.parse
+tmpl_path, out_path, raw_env_url = sys.argv[1:4]
+host = "host.openshell.internal"
+port = 8000
+settings_path = os.path.expanduser("~/.omlx/settings.json")
+if os.path.isfile(settings_path):
+    try:
+        with open(settings_path) as f:
+            data = json.load(f)
+        srv = data.get("server") or {}
+        if isinstance(srv.get("port"), int) and srv["port"] > 0:
+            port = srv["port"]
+    except Exception:
+        pass
+if raw_env_url.strip():
+    u = raw_env_url.strip()
+    if not re.match(r"^https?://", u, re.I):
+        u = "http://" + u
+    p = urllib.parse.urlparse(u)
+    if p.hostname:
+        if p.hostname not in ("127.0.0.1", "localhost", "0.0.0.0", "::", "::1"):
+            host = p.hostname
+        if p.port:
+            port = p.port
+with open(tmpl_path) as f:
+    rendered = (
+        f.read()
+        .replace("__PROFILE_ID__", "omlx")
+        .replace("__DISPLAY_NAME__", "oMLX (local)")
+        .replace("__OMLX_HOST__", host)
+        .replace("__OMLX_PORT__", str(port))
+    )
+with open(out_path, "w") as f:
+    f.write(rendered)
+' "$OMLX_PROFILE_TMPL" "$OMLX_TMP" "${OMLX_BASE_URL:-}"
+  OMLX_WANT_SHA="$(shasum -a 256 "$OMLX_TMP" | awk '{print $1}')"
+  OMLX_HAVE_SHA="$(cat "$OMLX_STAMP" 2>/dev/null || true)"
+  if ! openshell profile describe "${GW_ARGS[@]}" omlx >/dev/null 2>&1; then
+    openshell profile import "${GW_ARGS[@]}" -f "$OMLX_TMP" >/dev/null
+    printf '%s\n' "$OMLX_WANT_SHA" > "$OMLX_STAMP"
+    echo "imported openshell profile: omlx ($GW_LABEL)"
+  elif [ "$OMLX_WANT_SHA" != "$OMLX_HAVE_SHA" ]; then
+    OMLX_RVER="$(openshell profile export "${GW_ARGS[@]}" omlx | awk '/^resource_version:/ {print $2; exit}')"
+    OMLX_UPD_TMP="$(mktemp "${TMPDIR:-/tmp}/provider-omlx-upd.XXXXXX.yaml")"
+    chmod 0600 "$OMLX_UPD_TMP"
+    awk -v rver="$OMLX_RVER" 'NR==1 { print; print "resource_version: " rver; next } { print }' "$OMLX_TMP" > "$OMLX_UPD_TMP"
+    openshell profile update "${GW_ARGS[@]}" -f "$OMLX_UPD_TMP" omlx >/dev/null
+    rm -f "$OMLX_UPD_TMP"
+    printf '%s\n' "$OMLX_WANT_SHA" > "$OMLX_STAMP"
+    echo "updated openshell profile: omlx ($GW_LABEL)"
+  fi
+  rm -f "$OMLX_TMP"
+fi
+
 PROFILE_TMPL="$OPENSHELL_DIR/provider-litellm.yaml.tmpl"
 if [ ! -f "$PROFILE_TMPL" ]; then
   exit 0
