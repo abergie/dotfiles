@@ -143,7 +143,9 @@ cask "copilot-cli"
 cask "discord"
 # Web browser
 cask "firefox", args: { appdir: "/Applications" }
+# Monospaced typeface designed for source code
 cask "font-hack", args: { appdir: "/Applications" }
+# Neo-grotesque sans serif typeface for Latin, Greek and Cyrillic
 cask "font-roboto", args: { appdir: "/Applications" }
 # Set of tools to manage resources and applications hosted on Google Cloud
 cask "gcloud-cli"
