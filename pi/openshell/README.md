@@ -106,6 +106,14 @@ pi-os -p openshell-pi-dev -p custom-service
 pi-os -- -c                  # Continue the most recent sandbox session
 pi-os -- -r                  # Pick a past sandbox session to resume
 
+# Local models on macOS host (local VM gateway only):
+# The 'local-models' extension is bundled in pi-openshell:local and probes
+# host.openshell.internal on ports 8000 (oMLX), 11434 (Ollama), 1234 (LM Studio),
+# and 8080 (mlx-lm / llama-server). Host ~/.omlx/settings.json (or OMLX_API_KEY /
+# OMLX_BASE_URL) is bridged automatically into the MicroVM, with OMLX_API_KEY
+# synced into an OpenShell 'omlx-local' provider so no raw key enters the VM.
+# Run /local-models inside Pi to refresh or check reachable local backends.
+
 # Inspect command, open a shell, or view logs
 pi-os --dry-run
 pi-os --shell

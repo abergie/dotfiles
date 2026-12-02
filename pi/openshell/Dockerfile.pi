@@ -24,6 +24,7 @@ RUN mkdir -p /opt/pi-seed/extensions /opt/pi-seed/npm /opt/pi-seed/git/github.co
 COPY pi/AGENTS.md /opt/pi-seed/AGENTS.md
 COPY pi/openshell/settings.json /opt/pi-seed/settings.json
 COPY pi/agent/extensions/litellm /opt/pi-seed/extensions/litellm
+COPY pi/agent/extensions/local-models /opt/pi-seed/extensions/local-models
 COPY pi/agent/extensions/worktree-status /opt/pi-seed/extensions/worktree-status
 COPY pi-seed/git/github.com/EveryInc/compound-engineering-plugin /opt/pi-seed/git/github.com/EveryInc/compound-engineering-plugin
 COPY pi/openshell/pi-sandbox-init.sh /usr/local/bin/pi-sandbox-init

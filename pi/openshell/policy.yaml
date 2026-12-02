@@ -56,3 +56,29 @@ network_policies:
       - path: /usr/bin/gh
       - path: /usr/local/bin/gh
       - path: /usr/local/bin/node
+
+  local_models:
+    name: local-models
+    endpoints:
+      - host: host.openshell.internal
+        port: 8000
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+      - host: host.openshell.internal
+        port: 11434
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+      - host: host.openshell.internal
+        port: 1234
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+      - host: host.openshell.internal
+        port: 8080
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+    binaries:
+      - path: /usr/local/bin/node

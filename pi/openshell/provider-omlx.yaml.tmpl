@@ -1,0 +1,24 @@
+id: __PROFILE_ID__
+display_name: __DISPLAY_NAME__
+description: Local oMLX OpenAI-compatible inference on macOS host
+category: inference
+inference_capable: false
+credentials:
+  - name: api_key
+    description: oMLX API key injected as an OpenShell placeholder
+    env_vars:
+      - OMLX_API_KEY
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials:
+    - api_key
+endpoints:
+  - host: __OMLX_HOST__
+    port: __OMLX_PORT__
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries:
+  - /usr/local/bin/node

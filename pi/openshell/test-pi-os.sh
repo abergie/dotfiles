@@ -435,7 +435,99 @@ assert_contains "$REMOTE_LOG_CONTENT" "profile import -g platform-tools" "remote
 [ ! -f "$REMOTE_CFG/openshell/gateway.toml" ] || { echo "FAIL: remote install.sh must not stage local gateway.toml" >&2; exit 1; }
 [ -f "$REMOTE_CFG/openshell/.profile-platform-tools-github.sha256" ] || { echo "FAIL: remote install.sh should write remote-scoped profile stamp" >&2; exit 1; }
 
-# 17. Ensure no hardcoded *.1password.com account domains exist in pi/ or bin/pi-os
+# 17. Local-models extension staging, policy egress, loopback rewrite, and oMLX provider sync
+assert_contains "$DOCKERFILE_CONTENT" "COPY pi/agent/extensions/local-models /opt/pi-seed/extensions/local-models" "Dockerfile.pi copies local-models extension into /opt/pi-seed/extensions"
+POLICY_CONTENT="$(cat "$DOTFILES_ROOT/pi/openshell/policy.yaml")"
+assert_contains "$POLICY_CONTENT" "host: host.openshell.internal" "policy.yaml allows host.openshell.internal for local model servers"
+assert_contains "$POLICY_CONTENT" "port: 8000" "policy.yaml allows oMLX port 8000"
+assert_contains "$POLICY_CONTENT" "port: 11434" "policy.yaml allows Ollama port 11434"
+
+# Verify build-image.sh copies local-models extension into build context
+BUILD_LOCAL_CAP="$BUILD_TEST_DIR/captured-local.txt"
+cat > "$BUILD_SHIM/docker" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "info" ] || ([ "\${1:-}" = "buildx" ] && [ "\${2:-}" = "version" ]); then
+  exit 0
+fi
+CTX="\${@: -1}"
+if [ -f "\$CTX/pi/agent/extensions/local-models/index.ts" ]; then
+  echo "HAS_LOCAL_MODELS_EXT=1" > "$BUILD_LOCAL_CAP"
+fi
+exit 0
+EOF
+chmod +x "$BUILD_SHIM/docker"
+HOME="$BUILD_HOME" env -u PI_CODING_AGENT_DIR -u PI_HOST_AGENT_DIR -u PI_COMPOUND_ENGINEERING_DIR PATH="$BUILD_SHIM:$PATH" "$DOTFILES_ROOT/pi/openshell/build-image.sh"
+assert_contains "$(cat "$BUILD_LOCAL_CAP")" "HAS_LOCAL_MODELS_EXT=1" "build-image.sh stages local-models extension into Docker context"
+
+# Verify local-models extension uses host.openshell.internal inside OPENSHELL_SANDBOX=1 and 127.0.0.1 on host
+LOCAL_EXT_OUT_SB="$(cd "$DOTFILES_ROOT" && node --experimental-strip-types -e '
+import mod from "./pi/agent/extensions/local-models/index.ts";
+process.env.OPENSHELL_SANDBOX = "1";
+process.env.OLLAMA_BASE_URL = "http://127.0.0.1:11434";
+const registered = [];
+globalThis.fetch = async () => ({ ok: false });
+await mod({
+  registerProvider(id, cfg) { registered.push({ id, baseUrl: cfg.baseUrl }); },
+  registerCommand() {},
+});
+console.log(JSON.stringify(registered));
+' 2>/dev/null)"
+assert_contains "$LOCAL_EXT_OUT_SB" "\"id\":\"omlx\",\"baseUrl\":\"http://host.openshell.internal:8000/v1\"" "local-models defaults omlx to host.openshell.internal inside OpenShell sandbox"
+assert_contains "$LOCAL_EXT_OUT_SB" "\"id\":\"ollama\",\"baseUrl\":\"http://host.openshell.internal:11434/v1\"" "local-models rewrites loopback OLLAMA_BASE_URL to host.openshell.internal inside OpenShell sandbox"
+
+LOCAL_EXT_OUT_HOST="$(cd "$DOTFILES_ROOT" && HOME="$TMP_ROOT/empty-omlx-home" node --experimental-strip-types -e '
+import mod from "./pi/agent/extensions/local-models/index.ts";
+delete process.env.OPENSHELL_SANDBOX;
+delete process.env.OMLX_BASE_URL;
+const registered = [];
+globalThis.fetch = async () => ({ ok: false });
+await mod({
+  registerProvider(id, cfg) { registered.push({ id, baseUrl: cfg.baseUrl }); },
+  registerCommand() {},
+});
+console.log(JSON.stringify(registered));
+' 2>/dev/null)"
+assert_contains "$LOCAL_EXT_OUT_HOST" "\"id\":\"omlx\",\"baseUrl\":\"http://127.0.0.1:8000/v1\"" "local-models preserves 127.0.0.1 outside OpenShell sandbox"
+
+# Verify bin/pi-os bridges ~/.omlx/settings.json and rewrites loopback local-model URLs without leaking OMLX_API_KEY
+OMLX_HOME="$TMP_ROOT/omlx-home"
+mkdir -p "$OMLX_HOME/.omlx"
+cat > "$OMLX_HOME/.omlx/settings.json" <<'JSON'
+{
+  "server": { "host": "127.0.0.1", "port": 8010 },
+  "auth": { "api_key": "omlx-secret-key-999" },
+  "sampling": { "max_context_window": 262144, "max_tokens": 16384 }
+}
+JSON
+
+OUT_OMLX_DRY="$(cd "$PROJ_DIR" && HOME="$OMLX_HOME" OLLAMA_BASE_URL="http://localhost:11434" "$PI_OS" --dry-run)"
+assert_contains "$OUT_OMLX_DRY" "--env OMLX_BASE_URL=http://host.openshell.internal:8010" "pi-os dry-run forwards host oMLX port rewritten to host.openshell.internal"
+assert_contains "$OUT_OMLX_DRY" "--env OLLAMA_BASE_URL=http://host.openshell.internal:11434" "pi-os dry-run rewrites localhost OLLAMA_BASE_URL to host.openshell.internal"
+assert_contains "$OUT_OMLX_DRY" "--env OMLX_CONTEXT_WINDOW=262144" "pi-os dry-run forwards OMLX_CONTEXT_WINDOW from host settings"
+assert_not_contains "$OUT_OMLX_DRY" "omlx-secret-key-999" "pi-os dry-run never leaks OMLX_API_KEY into --env"
+
+OUT_OMLX_LIVE="$(cd "$PROJ_DIR" && HOME="$OMLX_HOME" env -u LITELLM_BASE_URL -u GH_TOKEN -u GITHUB_TOKEN -u OMLX_API_KEY PATH="$GW_SHIM_DIR:$SHIM_DIR:$PATH" "$PI_OS" 2>/dev/null)"
+assert_contains "$OUT_OMLX_LIVE" "--provider omlx-local" "pi-os live attaches omlx-local OpenShell provider when oMLX key exists"
+assert_contains "$OUT_OMLX_LIVE" "--env OMLX_BASE_URL=http://host.openshell.internal:8010" "pi-os live sets OMLX_BASE_URL=http://host.openshell.internal:8010"
+assert_not_contains "$OUT_OMLX_LIVE" "omlx-secret-key-999" "pi-os live never passes raw OMLX_API_KEY via --env"
+
+OUT_OMLX_REMOTE="$(cd "$PROJ_DIR" && HOME="$OMLX_HOME" env -u PI_OPENSHELL_IMAGE -u PI_OPENSHELL_REMOTE_IMAGE -u PI_OPENSHELL_TEMPLATE -u PI_OPENSHELL_REMOTE_TEMPLATE PATH="$GW_SHIM_DIR:$SHIM_DIR:$PATH" "$PI_OS" -g platform-tools)"
+assert_not_contains "$OUT_OMLX_REMOTE" "--provider omlx-local" "remote gateway omits local macOS omlx-local provider"
+assert_not_contains "$OUT_OMLX_REMOTE" "host.openshell.internal" "remote gateway omits host.openshell.internal URLs"
+
+# Verify install.sh imports omlx profile locally and skips it on remote gateway
+: > "$INSTALL_LOG"
+HOME="$OMLX_HOME" XDG_CONFIG_HOME="$INSTALL_CFG" LITELLM_BASE_URL="https://litellm.example.com" PATH="$INSTALL_SHIM:$SHIM_DIR:$PATH" \
+  "$DOTFILES_ROOT/pi/openshell/install.sh" --local >/dev/null
+assert_contains "$(cat "$INSTALL_LOG")" "profile import -g openshell -f" "local install.sh imports omlx profile"
+[ -f "$INSTALL_CFG/openshell/.profile-openshell-omlx.sha256" ] || { echo "FAIL: local install.sh should write omlx profile stamp" >&2; exit 1; }
+
+: > "$INSTALL_LOG"
+HOME="$OMLX_HOME" XDG_CONFIG_HOME="$REMOTE_CFG" LITELLM_BASE_URL="https://litellm.example.com" PATH="$INSTALL_SHIM:$SHIM_DIR:$PATH" \
+  "$DOTFILES_ROOT/pi/openshell/install.sh" -g platform-tools >/dev/null
+[ ! -f "$REMOTE_CFG/openshell/.profile-platform-tools-omlx.sha256" ] || { echo "FAIL: remote install.sh must not write local omlx profile stamp" >&2; exit 1; }
+
+# 18. Ensure no hardcoded *.1password.com account domains exist in pi/ or bin/pi-os
 if git -C "$DOTFILES_ROOT" grep -En "[A-Za-z0-9-]+\.1password\.com" -- pi/ bin/pi-os ':!pi/openshell/test-pi-os.sh'; then
   echo "FAIL: found hardcoded 1Password account domain in repository files" >&2
   exit 1
