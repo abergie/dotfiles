@@ -44,7 +44,29 @@ trap cleanup EXIT
 if [ "${PI_DOCKER_USE_KEYCHAIN:-0}" != "1" ]; then
   TMP_DOCKER_CONFIG="$(mktemp -d "${TMPDIR:-/tmp}/pi-docker-cfg.XXXXXX")"
   chmod 0700 "$TMP_DOCKER_CONFIG"
-  printf '{}\n' > "$TMP_DOCKER_CONFIG/config.json"
+  BREW_PREFIX=""
+  if command -v brew >/dev/null 2>&1; then
+    BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
+  fi
+  # Preserve Docker CLI plugin discovery (e.g. Homebrew docker-buildx) without
+  # inheriting credsStore/osxkeychain from ~/.docker/config.json.
+  python3 -c '
+import json, os, sys
+dirs = []
+for cand in sys.argv[2:]:
+    if cand and os.path.isdir(cand) and cand not in dirs:
+        dirs.append(cand)
+cfg = {"cliPluginsExtraDirs": dirs} if dirs else {}
+with open(sys.argv[1], "w") as f:
+    json.dump(cfg, f)
+    f.write("\n")
+' "$TMP_DOCKER_CONFIG/config.json" \
+    "${BREW_PREFIX:+$BREW_PREFIX/lib/docker/cli-plugins}" \
+    "/opt/homebrew/lib/docker/cli-plugins" \
+    "/usr/local/lib/docker/cli-plugins" \
+    "/usr/libexec/docker/cli-plugins" \
+    "/usr/lib/docker/cli-plugins" \
+    "${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins"
   export DOCKER_CONFIG="$TMP_DOCKER_CONFIG"
 fi
 

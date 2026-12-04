@@ -343,6 +343,9 @@ fi
 if [ -e "\$CTX/pi-seed/git/github.com/EveryInc/compound-engineering-plugin/node_modules" ]; then
   echo "HAS_HOST_NODE_MODULES=1" >> "$BUILD_CAPTURED"
 fi
+if [ -f "\${DOCKER_CONFIG:-}/config.json" ]; then
+  printf 'DOCKER_CFG=%s\n' "\$(cat "\$DOCKER_CONFIG/config.json")" >> "$BUILD_CAPTURED"
+fi
 printf 'CTX=%s\n' "\$CTX" >> "$BUILD_CAPTURED"
 exit 0
 EOF
@@ -358,12 +361,16 @@ assert_contains "$BUILD_MISS_OUT" "compound-engineering-plugin not found" "build
 
 # Copies host checkout into temp build context, strips host node_modules, and cleans up temp context
 mkdir -p "$BUILD_HOME/.pi/agent/git/github.com/EveryInc/compound-engineering-plugin/skills/ce-work" \
-         "$BUILD_HOME/.pi/agent/git/github.com/EveryInc/compound-engineering-plugin/node_modules/fake"
+         "$BUILD_HOME/.pi/agent/git/github.com/EveryInc/compound-engineering-plugin/node_modules/fake" \
+         "$BUILD_HOME/.docker/cli-plugins"
 echo "skill" > "$BUILD_HOME/.pi/agent/git/github.com/EveryInc/compound-engineering-plugin/skills/ce-work/SKILL.md"
-HOME="$BUILD_HOME" env -u PI_CODING_AGENT_DIR -u PI_HOST_AGENT_DIR -u PI_COMPOUND_ENGINEERING_DIR PATH="$BUILD_SHIM:$PATH" "$DOTFILES_ROOT/pi/openshell/build-image.sh"
+HOME="$BUILD_HOME" env -u DOCKER_CONFIG -u PI_CODING_AGENT_DIR -u PI_HOST_AGENT_DIR -u PI_COMPOUND_ENGINEERING_DIR PATH="$BUILD_SHIM:$PATH" "$DOTFILES_ROOT/pi/openshell/build-image.sh"
 BUILD_CAP_CONTENT="$(cat "$BUILD_CAPTURED")"
 assert_contains "$BUILD_CAP_CONTENT" "HAS_CE_SKILL=1" "build-image.sh stages host ~/.pi/agent/git compound-engineering-plugin into Docker context"
 assert_not_contains "$BUILD_CAP_CONTENT" "HAS_HOST_NODE_MODULES=1" "build-image.sh excludes host node_modules from staged build context"
+assert_contains "$BUILD_CAP_CONTENT" "cliPluginsExtraDirs" "build-image.sh preserves Docker CLI plugin discovery (buildx) in temp DOCKER_CONFIG"
+assert_contains "$BUILD_CAP_CONTENT" "$BUILD_HOME/.docker/cli-plugins" "build-image.sh includes user cli-plugins directory"
+assert_not_contains "$BUILD_CAP_CONTENT" "credsStore" "build-image.sh temp DOCKER_CONFIG avoids macOS keychain credsStore"
 STAGED_CTX_PATH="$(sed -n 's/^CTX=//p' "$BUILD_CAPTURED")"
 [ ! -e "$STAGED_CTX_PATH" ] || { echo "FAIL: build-image.sh should clean up temporary build context on exit" >&2; exit 1; }
 
