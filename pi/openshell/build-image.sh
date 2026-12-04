@@ -8,9 +8,40 @@ set -euo pipefail
 
 DOTFILES_ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 IMAGE_TAG="${PI_OPENSHELL_IMAGE:-pi-openshell:local}"
-PI_VERSION_ARG="${PI_VERSION:-1.5.2}"
+PI_VERSION_ARG="${PI_VERSION:-latest}"
+NO_CACHE="${PI_DOCKER_NO_CACHE:-1}"
 HOST_PI_AGENT_DIR="${PI_HOST_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}"
 HOST_CE_DIR="${PI_COMPOUND_ENGINEERING_DIR:-$HOST_PI_AGENT_DIR/git/github.com/EveryInc/compound-engineering-plugin}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --cached)
+      NO_CACHE=0
+      shift
+      ;;
+    --no-cache)
+      NO_CACHE=1
+      shift
+      ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: build-image.sh [--cached | --no-cache]
+
+Builds the OpenShell Pi sandbox image with the latest base image, apt tools,
+@earendil-works/pi-coding-agent (default PI_VERSION=latest), and npm packages.
+
+Options:
+  --no-cache   Refresh base image (--pull) and rebuild all layers (default)
+  --cached     Reuse Docker build cache for faster iterative rebuilds
+EOF
+      exit 0
+      ;;
+    *)
+      echo "build-image.sh: unknown option '$1'" >&2
+      exit 2
+      ;;
+  esac
+done
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "build-image.sh: docker CLI not found on PATH" >&2
@@ -93,6 +124,11 @@ rm -rf "$TMP_BUILD_CTX/pi-seed/git/github.com/EveryInc/compound-engineering-plug
 BUILD_ARGS=(
   --platform linux/arm64
   --build-arg "PI_VERSION=${PI_VERSION_ARG}"
+)
+if [ "$NO_CACHE" = "1" ]; then
+  BUILD_ARGS+=(--pull --no-cache)
+fi
+BUILD_ARGS+=(
   -t "$IMAGE_TAG"
   -f "$DOTFILES_ROOT/pi/openshell/Dockerfile.pi"
   "$TMP_BUILD_CTX"
