@@ -322,6 +322,8 @@ assert_not_contains "$LIVE_REMOTE_OUT" "--from pi-openshell:local" "live non-VM 
 SETTINGS_CONTENT="$(cat "$DOTFILES_ROOT/pi/openshell/settings.json")"
 assert_contains "$SETTINGS_CONTENT" "git:github.com/EveryInc/compound-engineering-plugin" "settings.json declares compound-engineering-plugin git package"
 DOCKERFILE_CONTENT="$(cat "$DOTFILES_ROOT/pi/openshell/Dockerfile.pi")"
+assert_contains "$DOCKERFILE_CONTENT" "ARG PI_VERSION=latest" "Dockerfile.pi defaults PI_VERSION to latest"
+assert_contains "$DOCKERFILE_CONTENT" "pi-subagents@latest pi-ask-user@latest" "Dockerfile.pi installs latest pi npm packages"
 assert_contains "$DOCKERFILE_CONTENT" "COPY pi-seed/git/github.com/EveryInc/compound-engineering-plugin /opt/pi-seed/git/github.com/EveryInc/compound-engineering-plugin" "Dockerfile.pi copies host-staged compound-engineering-plugin into /opt/pi-seed/git"
 assert_not_contains "$DOCKERFILE_CONTENT" "git clone" "Dockerfile.pi does not clone compound-engineering-plugin directly from GitHub"
 assert_not_contains "$DOCKERFILE_CONTENT" "chmod 0644" "Dockerfile.pi preserves executable bits inside /opt/pi-seed"
@@ -343,6 +345,10 @@ fi
 if [ -e "\$CTX/pi-seed/git/github.com/EveryInc/compound-engineering-plugin/node_modules" ]; then
   echo "HAS_HOST_NODE_MODULES=1" >> "$BUILD_CAPTURED"
 fi
+if [ -f "\${DOCKER_CONFIG:-}/config.json" ]; then
+  printf 'DOCKER_CFG=%s\n' "\$(cat "\$DOCKER_CONFIG/config.json")" >> "$BUILD_CAPTURED"
+fi
+printf 'ARGS=%s\n' "\$*" >> "$BUILD_CAPTURED"
 printf 'CTX=%s\n' "\$CTX" >> "$BUILD_CAPTURED"
 exit 0
 EOF
@@ -358,14 +364,27 @@ assert_contains "$BUILD_MISS_OUT" "compound-engineering-plugin not found" "build
 
 # Copies host checkout into temp build context, strips host node_modules, and cleans up temp context
 mkdir -p "$BUILD_HOME/.pi/agent/git/github.com/EveryInc/compound-engineering-plugin/skills/ce-work" \
-         "$BUILD_HOME/.pi/agent/git/github.com/EveryInc/compound-engineering-plugin/node_modules/fake"
+         "$BUILD_HOME/.pi/agent/git/github.com/EveryInc/compound-engineering-plugin/node_modules/fake" \
+         "$BUILD_HOME/.docker/cli-plugins"
 echo "skill" > "$BUILD_HOME/.pi/agent/git/github.com/EveryInc/compound-engineering-plugin/skills/ce-work/SKILL.md"
-HOME="$BUILD_HOME" env -u PI_CODING_AGENT_DIR -u PI_HOST_AGENT_DIR -u PI_COMPOUND_ENGINEERING_DIR PATH="$BUILD_SHIM:$PATH" "$DOTFILES_ROOT/pi/openshell/build-image.sh"
+HOME="$BUILD_HOME" env -u DOCKER_CONFIG -u PI_VERSION -u PI_DOCKER_NO_CACHE -u PI_CODING_AGENT_DIR -u PI_HOST_AGENT_DIR -u PI_COMPOUND_ENGINEERING_DIR PATH="$BUILD_SHIM:$PATH" "$DOTFILES_ROOT/pi/openshell/build-image.sh"
 BUILD_CAP_CONTENT="$(cat "$BUILD_CAPTURED")"
 assert_contains "$BUILD_CAP_CONTENT" "HAS_CE_SKILL=1" "build-image.sh stages host ~/.pi/agent/git compound-engineering-plugin into Docker context"
 assert_not_contains "$BUILD_CAP_CONTENT" "HAS_HOST_NODE_MODULES=1" "build-image.sh excludes host node_modules from staged build context"
+assert_contains "$BUILD_CAP_CONTENT" "cliPluginsExtraDirs" "build-image.sh preserves Docker CLI plugin discovery (buildx) in temp DOCKER_CONFIG"
+assert_contains "$BUILD_CAP_CONTENT" "$BUILD_HOME/.docker/cli-plugins" "build-image.sh includes user cli-plugins directory"
+assert_not_contains "$BUILD_CAP_CONTENT" "credsStore" "build-image.sh temp DOCKER_CONFIG avoids macOS keychain credsStore"
+assert_contains "$BUILD_CAP_CONTENT" "--build-arg PI_VERSION=latest" "build-image.sh defaults PI_VERSION to latest"
+assert_contains "$BUILD_CAP_CONTENT" "--pull --no-cache" "build-image.sh refreshes base image and packages by default"
 STAGED_CTX_PATH="$(sed -n 's/^CTX=//p' "$BUILD_CAPTURED")"
 [ ! -e "$STAGED_CTX_PATH" ] || { echo "FAIL: build-image.sh should clean up temporary build context on exit" >&2; exit 1; }
+
+# --cached and explicit PI_VERSION override
+HOME="$BUILD_HOME" PI_VERSION="1.8.0" env -u DOCKER_CONFIG -u PI_DOCKER_NO_CACHE -u PI_CODING_AGENT_DIR -u PI_HOST_AGENT_DIR -u PI_COMPOUND_ENGINEERING_DIR PATH="$BUILD_SHIM:$PATH" "$DOTFILES_ROOT/pi/openshell/build-image.sh" --cached
+BUILD_CACHED_CONTENT="$(cat "$BUILD_CAPTURED")"
+assert_contains "$BUILD_CACHED_CONTENT" "--build-arg PI_VERSION=1.8.0" "build-image.sh honors explicit PI_VERSION"
+assert_not_contains "$BUILD_CACHED_CONTENT" "--no-cache" "--cached omits --no-cache"
+assert_not_contains "$BUILD_CACHED_CONTENT" "--pull" "--cached omits --pull"
 
 FAKE_SEED="$TMP_ROOT/fake-seed"
 mkdir -p "$FAKE_SEED/git/github.com/EveryInc/compound-engineering-plugin" "$FAKE_SEED/npm"

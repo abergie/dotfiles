@@ -8,9 +8,40 @@ set -euo pipefail
 
 DOTFILES_ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 IMAGE_TAG="${PI_OPENSHELL_IMAGE:-pi-openshell:local}"
-PI_VERSION_ARG="${PI_VERSION:-1.5.2}"
+PI_VERSION_ARG="${PI_VERSION:-latest}"
+NO_CACHE="${PI_DOCKER_NO_CACHE:-1}"
 HOST_PI_AGENT_DIR="${PI_HOST_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}"
 HOST_CE_DIR="${PI_COMPOUND_ENGINEERING_DIR:-$HOST_PI_AGENT_DIR/git/github.com/EveryInc/compound-engineering-plugin}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --cached)
+      NO_CACHE=0
+      shift
+      ;;
+    --no-cache)
+      NO_CACHE=1
+      shift
+      ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: build-image.sh [--cached | --no-cache]
+
+Builds the OpenShell Pi sandbox image with the latest base image, apt tools,
+@earendil-works/pi-coding-agent (default PI_VERSION=latest), and npm packages.
+
+Options:
+  --no-cache   Refresh base image (--pull) and rebuild all layers (default)
+  --cached     Reuse Docker build cache for faster iterative rebuilds
+EOF
+      exit 0
+      ;;
+    *)
+      echo "build-image.sh: unknown option '$1'" >&2
+      exit 2
+      ;;
+  esac
+done
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "build-image.sh: docker CLI not found on PATH" >&2
@@ -44,7 +75,29 @@ trap cleanup EXIT
 if [ "${PI_DOCKER_USE_KEYCHAIN:-0}" != "1" ]; then
   TMP_DOCKER_CONFIG="$(mktemp -d "${TMPDIR:-/tmp}/pi-docker-cfg.XXXXXX")"
   chmod 0700 "$TMP_DOCKER_CONFIG"
-  printf '{}\n' > "$TMP_DOCKER_CONFIG/config.json"
+  BREW_PREFIX=""
+  if command -v brew >/dev/null 2>&1; then
+    BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
+  fi
+  # Preserve Docker CLI plugin discovery (e.g. Homebrew docker-buildx) without
+  # inheriting credsStore/osxkeychain from ~/.docker/config.json.
+  python3 -c '
+import json, os, sys
+dirs = []
+for cand in sys.argv[2:]:
+    if cand and os.path.isdir(cand) and cand not in dirs:
+        dirs.append(cand)
+cfg = {"cliPluginsExtraDirs": dirs} if dirs else {}
+with open(sys.argv[1], "w") as f:
+    json.dump(cfg, f)
+    f.write("\n")
+' "$TMP_DOCKER_CONFIG/config.json" \
+    "${BREW_PREFIX:+$BREW_PREFIX/lib/docker/cli-plugins}" \
+    "/opt/homebrew/lib/docker/cli-plugins" \
+    "/usr/local/lib/docker/cli-plugins" \
+    "/usr/libexec/docker/cli-plugins" \
+    "/usr/lib/docker/cli-plugins" \
+    "${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins"
   export DOCKER_CONFIG="$TMP_DOCKER_CONFIG"
 fi
 
@@ -71,6 +124,11 @@ rm -rf "$TMP_BUILD_CTX/pi-seed/git/github.com/EveryInc/compound-engineering-plug
 BUILD_ARGS=(
   --platform linux/arm64
   --build-arg "PI_VERSION=${PI_VERSION_ARG}"
+)
+if [ "$NO_CACHE" = "1" ]; then
+  BUILD_ARGS+=(--pull --no-cache)
+fi
+BUILD_ARGS+=(
   -t "$IMAGE_TAG"
   -f "$DOTFILES_ROOT/pi/openshell/Dockerfile.pi"
   "$TMP_BUILD_CTX"

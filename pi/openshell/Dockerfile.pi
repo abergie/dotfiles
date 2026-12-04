@@ -1,6 +1,6 @@
 FROM node:24-bookworm-slim
 
-ARG PI_VERSION=1.5.2
+ARG PI_VERSION=latest
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
@@ -18,7 +18,7 @@ RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSIO
 RUN mkdir -p /opt/pi-seed/extensions /opt/pi-seed/npm /opt/pi-seed/git/github.com/EveryInc /sandbox/work /sandbox/sessions \
   && cd /opt/pi-seed/npm \
   && npm init -y >/dev/null \
-  && npm install --no-audit --no-fund --ignore-scripts pi-subagents pi-ask-user \
+  && npm install --no-audit --no-fund --ignore-scripts pi-subagents@latest pi-ask-user@latest \
   && npm cache clean --force
 
 COPY pi/AGENTS.md /opt/pi-seed/AGENTS.md

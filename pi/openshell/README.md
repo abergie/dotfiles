@@ -53,8 +53,14 @@ When a TTL expires, open the Environment in 1Password Desktop and choose **â‹¯ â
 Colima/Docker is used only at build time to compile `Dockerfile.pi` into `pi-openshell:local`, pre-seeding `pi-subagents`, `pi-ask-user`, and copying your local host `~/.pi/agent/git/github.com/EveryInc/compound-engineering-plugin` checkout into `/opt/pi-seed/git`; runtime execution uses OpenShell's Apple Hypervisor VM driver:
 
 ```sh
+# Pull latest base image and install latest pi, apt tools, and pi npm packages
 ~/.dotfiles/pi/openshell/build-image.sh
-# Optional: override the local host Compound Engineering checkout path
+
+# Fast cached rebuild when only local config/extensions changed
+~/.dotfiles/pi/openshell/build-image.sh --cached
+
+# Optional: pin a specific pi version or override host Compound Engineering path
+PI_VERSION=1.8.0 ~/.dotfiles/pi/openshell/build-image.sh
 PI_COMPOUND_ENGINEERING_DIR=/path/to/compound-engineering-plugin ~/.dotfiles/pi/openshell/build-image.sh
 ```
 
